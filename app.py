@@ -3,6 +3,9 @@ import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import LabelEncoder, StandardScaler
 
 st.set_page_config(
     page_title="Employee Attrition Prediction System",
@@ -16,13 +19,91 @@ SCALER_PATH = "models/scaler.pkl"
 ENCODERS_PATH = "models/encoders.pkl"
 DATA_PATH = "data/cleaned_data.csv"
 
+CATEGORICAL_COLS = [
+    "Gender",
+    "MaritalStatus",
+    "Department",
+    "EducationField",
+    "BusinessTravel",
+    "JobRole",
+    "OverTime",
+    "AgeGroup",
+]
+
+FEATURE_COLS = [
+    "Age", "Gender", "MaritalStatus", "Department", "EducationField",
+    "Education", "BusinessTravel", "DistanceFromHome", "JobRole", "JobLevel",
+    "JobInvolvement", "JobSatisfaction", "EnvironmentSatisfaction",
+    "RelationshipSatisfaction", "WorkLifeBalance", "PerformanceRating",
+    "NumCompaniesWorked", "TotalWorkingYears", "YearsAtCompany",
+    "YearsInCurrentRole", "YearsSinceLastPromotion", "YearsWithCurrManager",
+    "TrainingTimesLastYear", "StockOptionLevel", "OverTime",
+    "PercentSalaryHike", "MonthlyIncome", "DailyRate", "HourlyRate",
+    "MonthlyRate", "TenureRatio", "JobHoppingIndex", "PromotionStagnation",
+    "ManagerStability", "SatisfactionScore", "IncomeToLevelRatio",
+    "IsFrequentTraveler", "HasNoStockOptions", "IsEarlyCareer", "LongCommute",
+    "AgeGroup",
+]
+
+
+def add_engineered_features(df_in: pd.DataFrame) -> pd.DataFrame:
+  out = df_in.copy()
+  out["TenureRatio"] = out["YearsAtCompany"] / (out["TotalWorkingYears"] + 1e-5)
+  out["JobHoppingIndex"] = out["NumCompaniesWorked"] / (out["TotalWorkingYears"] + 1e-5)
+  out["SatisfactionScore"] = (
+      out["JobSatisfaction"]
+      + out["EnvironmentSatisfaction"]
+      + out["RelationshipSatisfaction"]
+      + out["WorkLifeBalance"]
+  ) / 4.0
+  out["IncomeToLevelRatio"] = out["MonthlyIncome"] / out["JobLevel"]
+  out["PromotionStagnation"] = out["YearsSinceLastPromotion"] / (out["YearsAtCompany"] + 1e-5)
+  out["ManagerStability"] = out["YearsWithCurrManager"] / (out["YearsAtCompany"] + 1e-5)
+  out["IsFrequentTraveler"] = (out["BusinessTravel"] == "Travel_Frequently").astype(int)
+  out["HasNoStockOptions"] = (out["StockOptionLevel"] == 0).astype(int)
+  out["IsEarlyCareer"] = (out["TotalWorkingYears"] <= 2).astype(int)
+  out["LongCommute"] = (out["DistanceFromHome"] >= 15).astype(int)
+  out["AgeGroup"] = pd.cut(
+      out["Age"],
+      bins=[0, 25, 35, 45, 55, 120],
+      labels=["18-25", "26-35", "36-45", "46-55", "56-65"],
+  ).astype(str)
+  return out
+
 
 @st.cache_resource
-def load_artifacts():
-  model = joblib.load(MODEL_PATH)
-  scaler = joblib.load(SCALER_PATH)
-  encoders = joblib.load(ENCODERS_PATH)
-  return model, scaler, encoders
+def load_or_train_artifacts(force_retrain: bool = False):
+  if not force_retrain and all(os.path.exists(p) for p in [MODEL_PATH, SCALER_PATH, ENCODERS_PATH]):
+    try:
+      model = joblib.load(MODEL_PATH)
+      scaler = joblib.load(SCALER_PATH)
+      encoders = joblib.load(ENCODERS_PATH)
+      return model, scaler, encoders, False
+    except Exception:
+      # Fallback when pickled tree models were saved under a different scikit-learn version
+      pass
+
+  raw_df = add_engineered_features(pd.read_csv(DATA_PATH))
+  X = raw_df[FEATURE_COLS].copy()
+  y = raw_df["Attrition_Flag"].astype(int)
+
+  encoders = {}
+  for col in CATEGORICAL_COLS:
+    le = LabelEncoder()
+    X[col] = le.fit_transform(X[col].astype(str))
+    encoders[col] = le
+
+  X_train, _, y_train, _ = train_test_split(
+      X, y, test_size=0.2, random_state=42, stratify=y
+  )
+  scaler = StandardScaler()
+  X_train_scaled = scaler.fit_transform(X_train)
+
+  model = RandomForestClassifier(
+      n_estimators=100, class_weight="balanced", random_state=42
+  )
+  model.fit(X_train_scaled, y_train)
+  return model, scaler, encoders, True
 
 
 @st.cache_data
@@ -30,13 +111,12 @@ def load_data():
   return pd.read_csv(DATA_PATH)
 
 
-# Verify required files exist
-for path in [MODEL_PATH, SCALER_PATH, ENCODERS_PATH, DATA_PATH]:
-  if not os.path.exists(path):
-    st.error(f"Missing required file: {path}. Check repository files.")
-    st.stop()
+# Verify required data file exists
+if not os.path.exists(DATA_PATH):
+  st.error(f"Missing required file: {DATA_PATH}. Check repository files.")
+  st.stop()
 
-model, scaler, encoders = load_artifacts()
+model, scaler, encoders, used_fallback = load_or_train_artifacts()
 df = load_data()
 
 # Navigation Sidebar
